@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Karikeep preview</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#FFD6E3;color:#5A1846;font-family:'Pixelify Sans',monospace;text-align:center}
+main{max-width:420px;margin:auto;padding:24px 20px 100px;display:flex;flex-direction:column;gap:14px}
+[hidden]{display:none!important}
+h1{margin:0;font-size:40px}
+img{width:120px;height:120px;align-self:center;image-rendering:pixelated;border:4px solid #5A1846;box-shadow:6px 6px 0 #E0447C}
+.h{width:1em;height:.86em}
+input,button{font:inherit;color:#5A1846;background:#fff;border:3px solid #5A1846;box-shadow:4px 4px 0 #E0447C;min-height:48px;padding:0 10px;min-width:0}
+button:active{translate:0 3px}
+button[aria-pressed=true]{background:#FF8FB1}
+#keep{background:#C81E5B;color:#fff;font-size:22px;min-height:60px}
+.row{display:flex;flex-wrap:wrap;gap:8px}.row>*{flex:1}
+.file{display:flex;gap:12px;align-items:center;padding:12px;text-align:left}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:4px solid #5A1846}
+nav button{flex:1;border:0;box-shadow:none;min-height:64px;font-size:20px}
+</style></head><body>
+<main id="home">
+<img src="data:image/webp;base64,UklGRgoDAABXRUJQVlA4TP0CAAAvv8AvAH+gqI0UaBf8qyMo4IuC24bSSLaan8mO/juiAhQWCohGbQAgCc3/P2LMOLXzHz57G8NvxOOE0NR0cdo4aTmaNriF/M0H1UmskC0ZaNW2nbe5QiEUTMEUTCEUQqEUTCEUQsEUREEUROE86MeJ2zGu7ve0VkT/J+D9v+4BKCiAMjhT6J4DGAPoAShNu5ycKZ//hE0Am+Bw5UmYO//Ov+jR7UFqVvAaVkhUr24LIPE6PT++u/sWYFdHQBVA9S2/eG7sZgvRhd231a4WogvZ3RmlhTD7w65mC2F2V7MhZFOzEMLuXFINC3v3aGbDrIZZToa6O5cKoHoDWomDF6HCQWIMtLA7Z/wohLt6Q4/Bt5BVPpoIf9gvOz8KUGli5LtVYc78fLDKHuy+5YuJM4Xq55IzJIRdPbqJ7BkNNTGmc+kYLqiOJGy+nVfZMdVC4m2lUBWOwdlUgF5qHkAiLGTDbBqsEhXMIsiGZ+AAEgVVODin2Z/Lzg8IE62zu1BIHCcThfDn0jPhebJSKMC5bOnqWALCQuv55fkxGmbHNLx3w+xYIXxefn5kw8RBopDYLdwGF8KDRCFxUNDsXLqhGhZ2E9kChNArKED27UFYeF58lmhYOIC32RfhQrWgL7JwAIXwefm58DhdQbagD8LC0d0NK909molC+Gg+vfGgxxfnB2QLFTyAUEu3V7qqD6AAjwvPkTqsnhaiCbeu3cJTzeouZGcRhJANs3Sr2+Dd6tFtZcNZlA1LsxVqdmxBs6FWpakLc+b+wUIWFO5quHCjcK5wIxveXSgseOH5kS0s3LvhrVkYgcKtWV1/fpwN71afXZhFfLQH4d3PLIR3FUDhHMwRvq4awrlseFeXQeVXzo96M4Sxgt7V5Y+cH6Ah9Aq6uXxZZ4mXBNAwWxXCzQXwz/xvt15yU0Gjuw2vf+Ls2Jqrurmqm6vV6qc259I2uKqbutrS9aOb68Vnxmal1Tq8dddfPyc2q01dB1vbybW5eWZTZ89v31z/+Pnxb/Z7+gMA" alt="Karikeep heart mascot">
+<h1>Karikeep</h1>
+<p>If I like it, I keep it. Ikaw na lang ang kulang. <svg class="h" viewBox="0 0 7 6" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg></p>
+<input placeholder="Paste your link here" aria-label="Link" id="link">
+<div class="row" id="formats"></div>
+<div class="row" id="quality"></div>
+<button id="keep"><svg class="h" viewBox="0 0 7 6" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg> Keep it <svg class="h" viewBox="0 0 7 6" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg></button>
+<p id="msg" role="status">Paste a link and I’ll keep it for you.</p>
+</main>
+<main id="kept" hidden>
+<h1><svg class="h" viewBox="0 0 7 6" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg> Kept files</h1>
+<input placeholder="Search kept files" aria-label="Search" id="search">
+<div class="row" id="types"></div>
+<div>From (pick any)</div><div class="row" id="sources"></div>
+<div>Folders</div><div class="row" id="folders"></div>
+<div class="row"><input id="name" placeholder="New folder name" aria-label="New folder name"><button id="add">+ Folder</button></div>
+<div id="files" class="row" style="flex-direction:column"></div>
+</main>
+<main id="player" hidden>
+<button id="back">Back to Kept files</button>
+<div style="height:220px;background:#3B0F2E;color:#FF8FB1;display:grid;place-items:center;font-size:64px" id="screen">▶</div>
+<p id="title"></p>
+<button id="play">Play</button>
+</main>
+<nav><button id="tHome" aria-pressed="true">Home</button><button id="tKept" aria-pressed="false"><svg class="h" viewBox="0 0 7 6" shape-rendering="crispEdges" aria-hidden="true"><path fill="currentColor" d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg> Kept</button></nav>
+<script>
+const $=id=>document.getElementById(id);
+const data=[['ZombieCraft Add-On [OFFICIAL TRAILER] (1).mp4','Videos','YouTube'],['Sample song.mp3','Music','TikTok']];
+let format='MP4',quality='720p',type='All',folder='',sources=[],folders=['Faves','Gaming'];
+function chips(id,list,on,pick){$(id).replaceChildren(...list.map(l=>{const b=document.createElement('button');b.textContent=l;b.setAttribute('aria-pressed',on(l));b.onclick=()=>{pick(l);draw()};return b}))}
+function show(v){for(const m of ['home','kept','player'])$(m).hidden=m!==v;$('tHome').setAttribute('aria-pressed',v==='home');$('tKept').setAttribute('aria-pressed',v!=='home');scrollTo(0,0)}
+function draw(){
+chips('formats',['MP4','MP3'],l=>l===format,l=>format=l);
+chips('quality',format==='MP4'?['480p','720p','1080p','Original']:['192 kbps'],l=>format==='MP3'||l===quality,l=>quality=l);
+chips('types',['All','Videos','Music'],l=>l===type,l=>type=l);
+chips('sources',['YouTube','TikTok','Instagram','Facebook','Others'],l=>sources.includes(l),l=>sources=sources.includes(l)?sources.filter(x=>x!==l):[...sources,l]);
+chips('folders',folders,l=>l===folder,l=>folder=folder===l?'':l);
+const q=$('search').value.toLowerCase();
+const found=folder?[]:data.filter(([n,t,s])=>(type==='All'||t===type)&&(!sources.length||sources.includes(s))&&n.toLowerCase().includes(q));
+$('files').replaceChildren(...found.map(([n,t,s])=>{const b=document.createElement('button');b.className='file';b.textContent=(t==='Music'?'♫ ':'▶ ')+n+' · '+s;b.onclick=()=>{$('title').textContent=n;$('screen').textContent=t==='Music'?'♫':'▶';$('play').textContent='Play';show('player')};return b}));
+if(!found.length)$('files').textContent='No files here yet';
+}
+$('search').oninput=draw;
+$('add').onclick=()=>{const n=$('name').value.trim();if(n&&!folders.includes(n))folders.push(n);$('name').value='';draw()};
+$('keep').onclick=()=>$('msg').textContent=$('link').value.trim()?'This is a preview, so nothing is downloaded.':'Please paste a link first.';
+$('play').onclick=e=>e.target.textContent=e.target.textContent==='Play'?'Pause':'Play';
+$('tHome').onclick=()=>show('home');$('tKept').onclick=$('back').onclick=()=>show('kept');
+draw();
+</script></body></html>
