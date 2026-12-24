@@ -1,1 +1,714 @@
+name: Build Karikeep APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Make the Android project
+        run: |
+          mkdir -p app/src/main/java/com/karikeep/app app/src/main/res/drawable-nodpi app/src/main/assets
 
+          # Pixel font (the app falls back to monospace if this fails)
+          curl -fsSL -o app/src/main/assets/pixel.ttf 'https://github.com/google/fonts/raw/main/ofl/pixelifysans/PixelifySans%5Bwght%5D.ttf' || rm -f app/src/main/assets/pixel.ttf
+
+          # App icon, taken from the preview file
+          python3 - <<'EOF'
+          import base64, glob, re
+          html = open(glob.glob('*.html')[0], encoding='utf-8').read()
+          data = re.search(r'data:image/webp;base64,([A-Za-z0-9+/=]+)', html).group(1)
+          open('app/src/main/res/drawable-nodpi/icon.webp', 'wb').write(base64.b64decode(data))
+          EOF
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          echo 'android.useAndroidX=true' > gradle.properties
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.karikeep.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.karikeep.app'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 4
+                  versionName '1.3'
+              }
+              splits { abi { enable true; reset(); include 'arm64-v8a', 'armeabi-v7a'; universalApk false } }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              packaging { jniLibs { useLegacyPackaging true } }
+          }
+          dependencies {
+              implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+              implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="Karikeep"
+                  android:icon="@drawable/icon"
+                  android:extractNativeLibs="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/karikeep/app/MainActivity.java <<'EOF'
+          package com.karikeep.app;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.*;
+          import android.database.Cursor;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.MediaStore;
+          import android.media.MediaMetadataRetriever;
+          import android.text.*;
+          import android.text.style.ImageSpan;
+          import android.view.*;
+          import android.widget.*;
+          import com.yausername.ffmpeg.FFmpeg;
+          import com.yausername.youtubedl_android.YoutubeDL;
+          import com.yausername.youtubedl_android.YoutubeDLRequest;
+          import java.io.File;
+          import java.io.OutputStream;
+          import java.nio.file.Files;
+          import java.util.*;
+          import java.util.concurrent.*;
+          import kotlin.Unit;
+
+          public class MainActivity extends Activity {
+              static final int INK = Color.parseColor("#5A1846"), ROSE = Color.parseColor("#FF8FB1"),
+                  SHADE = Color.parseColor("#E0447C"), HOT = Color.parseColor("#C81E5B"), PINK = Color.parseColor("#FFD6E3");
+              static final ExecutorService worker = Executors.newSingleThreadExecutor(), thumbs = Executors.newFixedThreadPool(2);
+              static final String[] SOURCES = {"YouTube", "TikTok", "Instagram", "Facebook", "Others"};
+              static final String[] MARKS = {"\u2605", "\u273F", "\u25C6", "\u2663", "\u25CF"};
+
+              SharedPreferences prefs;
+              Typeface font = Typeface.MONOSPACE;
+              ScrollView home, kept, player;
+              LinearLayout nav, types, picks, history, filters, sources, folders, list, playerPage;
+              EditText link, search;
+              Button keep, mp4, mp3, tabHome, tabKept;
+              TextView status;
+              VideoView video;
+              boolean audio;
+              String pick = "720p", type = "All", folder = "";
+              final Set<String> from = new HashSet<>();
+              final Handler handler = new Handler(Looper.getMainLooper());
+              volatile String current = "";
+              String readUrl, readJson;
+              long readAt;
+
+              static class Item {
+                  Uri uri; String name, mime;
+                  Item(Uri u, String n, String m) { uri = u; name = n; mime = m; }
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getPreferences(MODE_PRIVATE);
+                  try { font = Typeface.createFromAsset(getAssets(), "pixel.ttf"); } catch (Exception ignored) { }
+
+                  LinearLayout h = page();
+                  ImageView icon = new ImageView(this);
+                  BitmapDrawable art = (BitmapDrawable) getDrawable(R.drawable.icon);
+                  art.setFilterBitmap(false);
+                  icon.setImageDrawable(art);
+                  h.addView(icon, new LinearLayout.LayoutParams(dp(120), dp(120)));
+                  add(h, text("Karikeep", 40));
+                  add(h, text("If I like it, I keep it. Ikaw na lang ang kulang. \u2665", 16));
+                  link = input("Paste your link here");
+                  add(h, link);
+                  types = row();
+                  mp4 = button("MP4", v -> { audio = false; paint(); });
+                  mp3 = button("MP3", v -> { audio = true; paint(); });
+                  weigh(types, mp4);
+                  weigh(types, mp3);
+                  add(h, types);
+                  picks = row();
+                  add(h, picks);
+                  keep = button("\u2665 Keep it \u2665", v -> start());
+                  style(keep, HOT);
+                  keep.setTextColor(Color.WHITE);
+                  add(h, keep);
+                  status = text("Paste a link and I'll keep it for you.", 15);
+                  add(h, status);
+                  add(h, text("Download history", 20));
+                  history = column();
+                  add(h, history);
+                  home = scroll(h);
+
+                  LinearLayout k = page();
+                  add(k, text("\u2665 Kept files", 30));
+                  search = input("Search kept files");
+                  add(k, search);
+                  filters = row();
+                  add(k, filters);
+                  add(k, text("From (pick any)", 15));
+                  sources = column();
+                  add(k, sources);
+                  add(k, text("Folders", 15));
+                  folders = column();
+                  add(k, folders);
+                  add(k, button("+ New folder", v -> ask("New folder", "", name -> {
+                      Set<String> all = allFolders();
+                      all.add(name);
+                      prefs.edit().putStringSet("folders", all).apply();
+                      showKept();
+                  })));
+                  list = column();
+                  add(k, list);
+                  kept = scroll(k);
+
+                  playerPage = page();
+                  player = scroll(playerPage);
+                  player.setBackgroundColor(Color.parseColor("#3B0F2E"));
+
+                  FrameLayout screens = new FrameLayout(this);
+                  screens.addView(home);
+                  screens.addView(kept);
+                  screens.addView(player);
+                  nav = row();
+                  tabHome = button("Home", v -> show(home));
+                  tabKept = button("\u2665 Kept", v -> show(kept));
+                  weigh(nav, tabHome);
+                  weigh(nav, tabKept);
+                  LinearLayout root = column();
+                  root.setBackgroundColor(PINK);
+                  root.addView(screens, new LinearLayout.LayoutParams(-1, 0, 1));
+                  root.addView(nav, new LinearLayout.LayoutParams(-1, -2));
+                  setContentView(root);
+
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void afterTextChanged(Editable e) { showFiles(); }
+                  });
+                  // Start reading the link as soon as it is pasted
+                  link.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void afterTextChanged(Editable e) {
+                          String url = e.toString().trim();
+                          current = url;
+                          handler.removeCallbacksAndMessages(null);
+                          if (android.util.Patterns.WEB_URL.matcher(url).matches())
+                              handler.postDelayed(() -> worker.execute(() -> read(url)), 500);
+                      }
+                  });
+                  paint();
+                  showHistory();
+                  show(home);
+                  worker.execute(() -> {
+                      try { prepare(); update(); } catch (Exception ignored) { }
+                  });
+              }
+
+              // ---------- Screens ----------
+              void show(View screen) {
+                  if (screen != player && video != null) { video.stopPlayback(); video = null; }
+                  for (View v : new View[]{home, kept, player}) v.setVisibility(v == screen ? View.VISIBLE : View.GONE);
+                  nav.setVisibility(screen == player ? View.GONE : View.VISIBLE);
+                  style(tabHome, screen == home ? ROSE : Color.WHITE);
+                  style(tabKept, screen == kept ? ROSE : Color.WHITE);
+                  if (screen == kept) showKept();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (player.getVisibility() == View.VISIBLE) show(kept);
+                  else if (kept.getVisibility() == View.VISIBLE) show(home);
+                  else super.onBackPressed();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (video != null) video.pause();
+              }
+
+              void paint() {
+                  style(mp4, audio ? Color.WHITE : ROSE);
+                  style(mp3, audio ? ROSE : Color.WHITE);
+                  picks.removeAllViews();
+                  for (String q : audio ? new String[]{"192 kbps"} : new String[]{"480p", "720p", "1080p", "Original"}) {
+                      Button b = button(q, v -> { if (!audio) { pick = q; paint(); } });
+                      b.setTextSize(13);
+                      style(b, audio || q.equals(pick) ? ROSE : Color.WHITE);
+                      weigh(picks, b);
+                  }
+              }
+
+              void showKept() {
+                  filters.removeAllViews();
+                  for (String t : new String[]{"All", "Videos", "Music"}) {
+                      Button b = button(t, v -> { type = t; showKept(); });
+                      style(b, t.equals(type) ? ROSE : Color.WHITE);
+                      weigh(filters, b);
+                  }
+                  sources.removeAllViews();
+                  LinearLayout line = null;
+                  for (int i = 0; i < SOURCES.length; i++) {
+                      String s = SOURCES[i];
+                      if (i % 3 == 0) { line = row(); add(sources, line); }
+                      Button b = button(MARKS[i] + " " + s, v -> { if (!from.remove(s)) from.add(s); showKept(); });
+                      b.setTextSize(13);
+                      style(b, from.contains(s) ? ROSE : Color.WHITE);
+                      weigh(line, b);
+                  }
+                  folders.removeAllViews();
+                  for (String f : new TreeSet<>(allFolders())) {
+                      Button b = button(f, v -> { folder = f.equals(folder) ? "" : f; showKept(); });
+                      style(b, f.equals(folder) ? ROSE : Color.WHITE);
+                      add(folders, b);
+                  }
+                  showFiles();
+              }
+
+              List<Item> files() {
+                  List<Item> out = new ArrayList<>();
+                  String[] cols = {"_id", "_display_name", "mime_type"};
+                  try (Cursor c = getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cols,
+                          "relative_path LIKE ?", new String[]{"Download/Karikeep%"}, "date_added DESC")) {
+                      while (c != null && c.moveToNext())
+                          out.add(new Item(Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getString(0)),
+                              c.getString(1), String.valueOf(c.getString(2))));
+                  }
+                  return out;
+              }
+
+              void showFiles() {
+                  list.removeAllViews();
+                  String q = search.getText().toString().toLowerCase(Locale.ROOT);
+                  for (Item item : files()) {
+                      boolean music = item.mime.startsWith("audio");
+                      String source = prefs.getString("src:" + item.name, "Others");
+                      if (type.equals("Videos") && music || type.equals("Music") && !music) continue;
+                      if (!from.isEmpty() && !from.contains(source)) continue;
+                      if (!folder.isEmpty() && !foldersOf(item.name).contains(folder)) continue;
+                      if (!item.name.toLowerCase(Locale.ROOT).contains(q)) continue;
+                      LinearLayout r = row();
+                      r.setPadding(dp(8), dp(8), dp(12), dp(12));
+                      r.setBackground(box(Color.WHITE));
+                      ImageView thumb = new ImageView(this);
+                      thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                      thumb.setBackgroundColor(music ? Color.parseColor("#D9C2FF") : ROSE);
+                      r.addView(thumb, new LinearLayout.LayoutParams(dp(72), dp(54)));
+                      TextView label = text(item.name + "\nFrom " + source, 14);
+                      label.setGravity(Gravity.START);
+                      label.setPadding(dp(10), 0, 0, 0);
+                      r.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                      r.setOnClickListener(v -> open(item));
+                      add(list, r);
+                      thumbs.execute(() -> {
+                          try {
+                              Bitmap b = getContentResolver().loadThumbnail(item.uri, new android.util.Size(dp(72), dp(54)), null);
+                              runOnUiThread(() -> thumb.setImageBitmap(b));
+                          } catch (Exception ignored) { }
+                      });
+                  }
+                  if (list.getChildCount() == 0) add(list, text("No files here yet \u2665", 15));
+              }
+
+              // ---------- Player and file actions ----------
+              void open(Item item) {
+                  if (video != null) video.stopPlayback();
+                  playerPage.removeAllViews();
+                  add(playerPage, button("Back to Kept files", v -> show(kept)));
+                  video = new VideoView(this);
+                  MediaController controls = new MediaController(this);
+                  controls.setAnchorView(video);
+                  video.setMediaController(controls);
+                  video.setVideoURI(item.uri);
+                  video.setOnPreparedListener(p -> video.start());
+                  video.setOnErrorListener((p, a, b) -> { notice("This file can't be played here."); return true; });
+                  playerPage.addView(video, new LinearLayout.LayoutParams(-1, dp(item.mime.startsWith("audio") ? 100 : 280)));
+                  TextView title = text(item.name, 18);
+                  title.setTextColor(PINK);
+                  add(playerPage, title);
+                  add(playerPage, button("Play / Pause", v -> { if (video.isPlaying()) video.pause(); else video.start(); }));
+                  boolean fave = foldersOf(item.name).contains("Faves");
+                  add(playerPage, button(fave ? "\u2665 Faved" : "\u2661 Fave", v -> { toggle(item.name, "Faves"); open(item); }));
+                  add(playerPage, button("Share", v -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                      .setType(item.mime).putExtra(Intent.EXTRA_STREAM, item.uri)
+                      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share"))));
+                  add(playerPage, button("Rename", v -> rename(item)));
+                  add(playerPage, button("Delete", v -> new AlertDialog.Builder(this).setMessage("Delete " + item.name + "?")
+                      .setPositiveButton("Delete", (d, w) -> {
+                          try { getContentResolver().delete(item.uri, null, null); show(kept); }
+                          catch (Exception e) { notice("Could not delete this file."); }
+                      }).setNegativeButton("Cancel", null).show()));
+                  TextView label = text("Folders", 15);
+                  label.setTextColor(PINK);
+                  add(playerPage, label);
+                  for (String f : new TreeSet<>(allFolders())) {
+                      Button b = button(f, v -> { toggle(item.name, f); open(item); });
+                      style(b, foldersOf(item.name).contains(f) ? ROSE : Color.WHITE);
+                      add(playerPage, b);
+                  }
+                  show(player);
+              }
+
+              void rename(Item item) {
+                  int dot = item.name.lastIndexOf('.');
+                  String ext = dot < 0 ? "" : item.name.substring(dot);
+                  ask("Rename", dot < 0 ? item.name : item.name.substring(0, dot), typed -> {
+                      String name = typed.replaceAll("[\\\\/:*?\"<>|]", "_") + ext;
+                      try {
+                          ContentValues values = new ContentValues();
+                          values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                          getContentResolver().update(item.uri, values, null, null);
+                          prefs.edit().putString("src:" + name, prefs.getString("src:" + item.name, "Others"))
+                              .putStringSet("in:" + name, foldersOf(item.name)).apply();
+                          show(kept);
+                      } catch (Exception e) { notice("Could not rename this file."); }
+                  });
+              }
+
+              Set<String> allFolders() {
+                  return new HashSet<>(prefs.getStringSet("folders", new HashSet<>(Arrays.asList("Faves", "Gaming"))));
+              }
+
+              Set<String> foldersOf(String name) {
+                  return new HashSet<>(prefs.getStringSet("in:" + name, new HashSet<>()));
+              }
+
+              void toggle(String name, String f) {
+                  Set<String> in = foldersOf(name);
+                  if (!in.remove(f)) in.add(f);
+                  prefs.edit().putStringSet("in:" + name, in).apply();
+              }
+
+              // ---------- Downloading (your original logic) ----------
+              void prepare() throws Exception {
+                  YoutubeDL.getInstance().init(getApplicationContext());
+                  FFmpeg.getInstance().init(getApplicationContext());
+              }
+
+              void update() {
+                  long now = System.currentTimeMillis();
+                  if (now - prefs.getLong("updated", 0) < 86400000L) return;
+                  try {
+                      YoutubeDL.getInstance().updateYoutubeDL(getApplicationContext(), YoutubeDL.UpdateChannel._STABLE);
+                      prefs.edit().putLong("updated", now).apply();
+                  } catch (Exception ignored) { }
+              }
+
+              void start() {
+                  String url = link.getText().toString().trim();
+                  if (!android.util.Patterns.WEB_URL.matcher(url).matches()) {
+                      notice("Please paste a valid video link.");
+                      return;
+                  }
+                  handler.removeCallbacksAndMessages(null);
+                  boolean a = audio;
+                  String q = pick;
+                  keep.setEnabled(false);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  status.setText("Starting...");
+                  worker.execute(() -> download(url, a, q));
+              }
+
+              void engine(YoutubeDLRequest r) {
+                  r.addOption("--no-playlist");
+                  r.addOption("--js-runtimes", "quickjs:" + getApplicationInfo().nativeLibraryDir + "/libqjs.so");
+              }
+
+              void read(String url) {
+                  if (!url.equals(current)) return;
+                  try {
+                      prepare();
+                      YoutubeDLRequest r = new YoutubeDLRequest(url);
+                      engine(r);
+                      r.addOption("--dump-single-json");
+                      readJson = YoutubeDL.getInstance().execute(r, "read", null).getOut();
+                      readUrl = url;
+                      readAt = System.currentTimeMillis();
+                  } catch (Exception ignored) { }
+              }
+
+              void run(String url, File info, File dir, boolean a, String q) throws Exception {
+                  YoutubeDLRequest r = info == null ? new YoutubeDLRequest(url)
+                      : new YoutubeDLRequest(Collections.<String>emptyList());
+                  if (info != null) r.addOption("--load-info-json", info.getAbsolutePath());
+                  engine(r);
+                  r.addOption("--no-mtime");
+                  r.addOption("--concurrent-fragments", "4");
+                  r.addOption("-o", dir.getAbsolutePath() + "/%(title).60s.%(ext)s");
+                  if (a) {
+                      r.addOption("-x");
+                      r.addOption("--audio-format", "mp3");
+                      r.addOption("--audio-quality", "192K");
+                  } else {
+                      String res = q.equals("Original") ? "res" : "res:" + q.replace("p", "");
+                      r.addOption("-S", res + ",vcodec:h264,acodec:m4a");
+                      r.addOption("-f", "bv*+ba/b");
+                      r.addOption("--merge-output-format", "mp4");
+                      r.addOption("--remux-video", "mp4");
+                  }
+                  YoutubeDL.getInstance().execute(r, "keep", (progress, eta, line) -> {
+                      if (progress >= 0) say("Keeping... " + Math.round(progress) + "%");
+                      return Unit.INSTANCE;
+                  });
+              }
+
+              void download(String url, boolean a, String q) {
+                  File dir = new File(getCacheDir(), "job" + System.currentTimeMillis());
+                  File info = new File(getCacheDir(), "info.json");
+                  try {
+                      prepare();
+                      dir.mkdirs();
+                      if (url.equals(readUrl) && System.currentTimeMillis() - readAt < 600000L) {
+                          Files.write(info.toPath(), readJson.getBytes("UTF-8"));
+                          try { run(url, info, dir, a, q); }
+                          catch (Exception e) { run(url, null, dir, a, q); }
+                      } else run(url, null, dir, a, q);
+                      File[] done = dir.listFiles();
+                      int count = 0;
+                      if (done != null) for (File f : done) {
+                          if (!f.getName().endsWith(a ? ".mp3" : ".mp4")) continue;
+                          String name = save(f, a);
+                          prefs.edit().putString("src:" + name, sourceOf(url)).apply();
+                          log(name);
+                          count++;
+                      }
+                      if (count == 0) throw new Exception("No file was saved");
+                      say("Kept with love! \u2665");
+                  } catch (Exception e) {
+                      say("Could not keep it: " + e.getMessage());
+                      log("Failed: " + url);
+                  } finally {
+                      File[] left = dir.listFiles();
+                      if (left != null) for (File f : left) f.delete();
+                      dir.delete();
+                      info.delete();
+                      runOnUiThread(() -> {
+                          keep.setEnabled(true);
+                          getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                          showHistory();
+                          showKept();
+                      });
+                      worker.execute(this::update);
+                  }
+              }
+
+              String sourceOf(String url) {
+                  String h = String.valueOf(Uri.parse(url.contains("://") ? url : "https://" + url).getHost()).toLowerCase(Locale.ROOT);
+                  if (h.endsWith("youtube.com") || h.endsWith("youtu.be")) return "YouTube";
+                  if (h.endsWith("tiktok.com")) return "TikTok";
+                  if (h.endsWith("instagram.com")) return "Instagram";
+                  if (h.endsWith("facebook.com") || h.endsWith("fb.watch")) return "Facebook";
+                  return "Others";
+              }
+
+              String quality(File f) {
+                  try {
+                      MediaMetadataRetriever m = new MediaMetadataRetriever();
+                      m.setDataSource(f.getAbsolutePath());
+                      int w = Integer.parseInt(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                      int h = Integer.parseInt(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                      m.release();
+                      return Math.min(w, h) + "p";
+                  } catch (Exception e) { return "video"; }
+              }
+
+              String save(File file, boolean a) throws Exception {
+                  String n = file.getName();
+                  String name = n.substring(0, n.length() - 4) + " [" + (a ? "192kbps" : quality(file)) + "]" + n.substring(n.length() - 4);
+                  ContentValues values = new ContentValues();
+                  values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                  values.put(MediaStore.MediaColumns.MIME_TYPE, a ? "audio/mpeg" : "video/mp4");
+                  values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Karikeep");
+                  Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                  try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                      Files.copy(file.toPath(), out);
+                  }
+                  try (Cursor c = getContentResolver().query(uri, new String[]{"_display_name"}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) return c.getString(0);
+                  }
+                  return name;
+              }
+
+              void log(String entry) {
+                  String date = new java.text.SimpleDateFormat("MMM d, h:mm a", Locale.US).format(new Date());
+                  String all = entry.replace('\n', ' ') + "  \u2022  " + date + "\n" + prefs.getString("history", "");
+                  String[] lines = all.split("\n");
+                  if (lines.length > 30) all = String.join("\n", Arrays.copyOf(lines, 30));
+                  prefs.edit().putString("history", all).apply();
+              }
+
+              void showHistory() {
+                  history.removeAllViews();
+                  for (String line : prefs.getString("history", "").split("\n")) {
+                      if (line.isEmpty()) continue;
+                      TextView t = text(line, 13);
+                      t.setPadding(dp(10), dp(10), dp(14), dp(14));
+                      t.setBackground(box(Color.WHITE));
+                      add(history, t);
+                  }
+                  if (history.getChildCount() == 0) add(history, text("No history yet.", 14));
+              }
+
+              // ---------- Pixel style helpers ----------
+              CharSequence hearts(String s) {
+                  SpannableString out = new SpannableString(s);
+                  String[] rows = {"0110110", "1111111", "1111111", "0111110", "0011100", "0001000"};
+                  for (int i = 0; i < s.length(); i++) {
+                      char c = s.charAt(i);
+                      if (c != '\u2665' && c != '\u2661') continue;
+                      Bitmap small = Bitmap.createBitmap(7, 6, Bitmap.Config.ARGB_8888);
+                      for (int y = 0; y < 6; y++)
+                          for (int x = 0; x < 7; x++)
+                              if (rows[y].charAt(x) == '1') small.setPixel(x, y, c == '\u2665' ? SHADE : Color.parseColor("#D9A3B8"));
+                      BitmapDrawable d = new BitmapDrawable(getResources(), Bitmap.createScaledBitmap(small, dp(18), dp(15), false));
+                      d.setBounds(0, 0, dp(18), dp(15));
+                      out.setSpan(new ImageSpan(d), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                  }
+                  return out;
+              }
+
+              Drawable box(int color) {
+                  GradientDrawable shadow = new GradientDrawable(), face = new GradientDrawable();
+                  shadow.setColor(SHADE);
+                  face.setColor(color);
+                  face.setStroke(dp(3), INK);
+                  LayerDrawable d = new LayerDrawable(new Drawable[]{shadow, face});
+                  d.setLayerInset(0, dp(4), dp(4), 0, 0);
+                  d.setLayerInset(1, 0, 0, dp(4), dp(4));
+                  return d;
+              }
+
+              void style(Button b, int color) {
+                  b.setBackground(box(color));
+                  b.setPadding(dp(6), dp(4), dp(10), dp(8));
+              }
+
+              TextView text(String s, int size) {
+                  TextView t = new TextView(this);
+                  t.setText(hearts(s));
+                  t.setTextSize(size);
+                  t.setTextColor(INK);
+                  t.setTypeface(font);
+                  t.setGravity(Gravity.CENTER);
+                  return t;
+              }
+
+              Button button(String s, View.OnClickListener click) {
+                  Button b = new Button(this);
+                  b.setText(hearts(s));
+                  b.setTextColor(INK);
+                  b.setTypeface(font);
+                  b.setAllCaps(false);
+                  b.setStateListAnimator(null);
+                  b.setMinHeight(dp(52));
+                  b.setOnClickListener(click);
+                  style(b, Color.WHITE);
+                  return b;
+              }
+
+              EditText input(String hint) {
+                  EditText e = new EditText(this);
+                  e.setHint(hint);
+                  e.setSingleLine(true);
+                  e.setTextColor(INK);
+                  e.setHintTextColor(Color.parseColor("#8A5578"));
+                  e.setTypeface(font);
+                  e.setBackground(box(Color.WHITE));
+                  e.setPadding(dp(14), dp(14), dp(18), dp(18));
+                  return e;
+              }
+
+              interface Done { void accept(String value); }
+
+              void ask(String title, String start, Done done) {
+                  EditText e = new EditText(this);
+                  e.setSingleLine(true);
+                  e.setText(start);
+                  new AlertDialog.Builder(this).setTitle(title).setView(e)
+                      .setPositiveButton("OK", (d, w) -> {
+                          String v = e.getText().toString().trim();
+                          if (!v.isEmpty()) done.accept(v);
+                      }).setNegativeButton("Cancel", null).show();
+              }
+
+              LinearLayout column() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setGravity(Gravity.CENTER_HORIZONTAL);
+                  return l;
+              }
+
+              LinearLayout row() {
+                  LinearLayout l = new LinearLayout(this);
+                  l.setGravity(Gravity.CENTER_VERTICAL);
+                  return l;
+              }
+
+              LinearLayout page() {
+                  LinearLayout l = column();
+                  l.setPadding(dp(20), dp(24), dp(20), dp(24));
+                  return l;
+              }
+
+              ScrollView scroll(View child) {
+                  ScrollView s = new ScrollView(this);
+                  s.setFillViewport(true);
+                  s.addView(child);
+                  return s;
+              }
+
+              void add(LinearLayout parent, View child) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                  p.setMargins(0, dp(6), 0, dp(6));
+                  parent.addView(child, p);
+              }
+
+              void weigh(LinearLayout parent, View child) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+                  p.setMargins(dp(3), 0, dp(3), 0);
+                  parent.addView(child, p);
+              }
+
+              int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+              void say(String s) { runOnUiThread(() -> status.setText(hearts(s))); }
+
+              void notice(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Karikeep-APK
+          path: app/build/outputs/apk/debug/*.apk
